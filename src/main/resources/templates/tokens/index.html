@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org" xmlns:sec="http://www.thymeleaf.org/extras/spring-security">
+<head th:replace="~{layout :: head('API Tokens & MCP Access')}"></head>
+<body>
+<nav th:replace="~{layout :: navbar}"></nav>
+
+<div class="container py-4">
+    <div class="d-flex flex-wrap justify-content-between align-items-center mb-4 gap-2">
+        <div>
+            <h2 class="mb-1"><i class="fas fa-key text-primary me-2"></i>API Tokens &amp; MCP Access</h2>
+            <p class="text-muted mb-0">
+                Generate scoped, revocable tokens for assistant &amp; workflow integrations (MCP endpoint:
+                <code th:text="${mcpEndpointUrl}">http://localhost:8082/mcp</code>).
+            </p>
+        </div>
+    </div>
+
+    <!-- One-time newly created token reveal -->
+    <div th:if="${createdTokenSecret}" class="alert alert-success border-2 shadow-sm mb-4" role="alert">
+        <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
+            <div>
+                <h5 class="alert-heading mb-1">
+                    <i class="fas fa-check-circle me-2"></i>Token Created:
+                    <span th:text="${createdTokenName}">Token</span>
+                </h5>
+                <p class="mb-2 small">
+                    <strong>Copy this secret now — it will never be shown again.</strong>
+                    Bound user: <span class="badge bg-dark" th:text="${createdTokenOwner}">user</span>
+                </p>
+            </div>
+        </div>
+        <div class="input-group mb-3">
+            <input type="text" id="newTokenValue" class="form-control font-monospace fw-bold"
+                   th:value="${createdTokenSecret}" readonly>
+            <button class="btn btn-success" type="button" onclick="copyText('newTokenValue', this)">
+                <i class="fas fa-copy me-1"></i>Copy Token
+            </button>
+        </div>
+        <label class="form-label small fw-semibold mb-1">Configure <code>agy</code> MCP Server:</label>
+        <div class="input-group input-group-sm">
+            <input type="text" id="agyMcpCmd" class="form-control font-monospace bg-light"
+                   th:value="${'agy mcp add --header &quot;Authorization: Bearer ' + createdTokenSecret + '&quot; mo-expense ' + mcpEndpointUrl}"
+                   readonly>
+            <button class="btn btn-outline-secondary" type="button" onclick="copyText('agyMcpCmd', this)">
+                <i class="fas fa-terminal me-1"></i>Copy Command
+            </button>
+        </div>
+    </div>
+
+    <div th:if="${successMessage}" class="alert alert-info alert-dismissible fade show" role="alert">
+        <i class="fas fa-info-circle me-2"></i><span th:text="${successMessage}"></span>
+        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+    </div>
+
+    <div th:if="${errorMessage}" class="alert alert-danger alert-dismissible fade show" role="alert">
+        <i class="fas fa-exclamation-triangle me-2"></i><span th:text="${errorMessage}"></span>
+        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+    </div>
+
+    <div class="row g-4">
+        <!-- Create Token Card -->
+        <div class="col-lg-4">
+            <div class="card shadow-sm border-0 h-100">
+                <div class="card-header bg-white border-bottom py-3">
+                    <h5 class="mb-0"><i class="fas fa-plus-circle text-primary me-2"></i>Generate New Token</h5>
+                </div>
+                <div class="card-body">
+                    <form th:action="@{/tokens}" method="post">
+                        <div class="mb-3">
+                            <label for="tokenName" class="form-label fw-semibold">Token Label</label>
+                            <input type="text" class="form-control" id="tokenName" name="name"
+                                   placeholder="e.g., Telegram n8n Bot" maxlength="100" required>
+                        </div>
+
+                        <div class="mb-3" th:if="${isAdmin}">
+                            <label for="targetUserId" class="form-label fw-semibold">Bound User (Attribution)</label>
+                            <select class="form-select" id="targetUserId" name="targetUserId">
+                                <option th:each="u : ${eligibleUsers}"
+                                        th:value="${u.id}"
+                                        th:selected="${u.id == currentUser.id}"
+                                        th:text="${u.username + ' (' + u.role.replace('ROLE_', '') + ')'}">
+                                </option>
+                            </select>
+                            <div class="form-text">Entries created via this token are attributed to this user.</div>
+                        </div>
+
+                        <div class="mb-3" th:if="${!isAdmin}">
+                            <label class="form-label fw-semibold">Bound User</label>
+                            <input type="text" class="form-control bg-light" th:value="${currentUser.username}" readonly>
+                            <div class="form-text">Entries created via this token will be attributed to your account.</div>
+                        </div>
+
+                        <div class="mb-3">
+                            <label class="form-label fw-semibold">Permitted Scopes</label>
+                            <div class="border rounded p-2 bg-light">
+                                <div th:each="scope : ${allScopes}" class="form-check mb-2">
+                                    <input class="form-check-input" type="checkbox" name="scopes"
+                                           th:id="${'scope_' + scope.name()}"
+                                           th:value="${scope.name()}" checked>
+                                    <label class="form-check-label" th:for="${'scope_' + scope.name()}">
+                                        <span class="fw-medium" th:text="${scope.displayName}">Scope</span>
+                                        <br>
+                                        <small class="text-muted" th:text="${scope.description}">Description</small>
+                                    </label>
+                                </div>
+                            </div>
+                            <div class="form-text text-muted">
+                                <i class="fas fa-shield-alt me-1"></i>Approval, rejection, and deletion cannot be granted to tokens.
+                            </div>
+                        </div>
+
+                        <div class="mb-3">
+                            <label for="expiresOn" class="form-label fw-semibold">Expiration Date <span class="text-muted fw-normal">(Optional)</span></label>
+                            <input type="date" class="form-control" id="expiresOn" name="expiresOn">
+                            <div class="form-text">Leave blank for no expiry until manually revoked.</div>
+                        </div>
+
+                        <button type="submit" class="btn btn-primary w-100">
+                            <i class="fas fa-key me-1"></i>Generate Token
+                        </button>
+                    </form>
+                </div>
+            </div>
+        </div>
+
+        <!-- Token Lists -->
+        <div class="col-lg-8">
+            <div class="card shadow-sm border-0 mb-4">
+                <div class="card-header bg-white border-bottom py-3 d-flex justify-content-between align-items-center">
+                    <h5 class="mb-0"><i class="fas fa-list text-primary me-2"></i>My Access Tokens</h5>
+                    <span class="badge bg-secondary" th:text="${#lists.size(myTokens) + ' total'}">0 total</span>
+                </div>
+                <div class="card-body p-0">
+                    <div th:if="${#lists.isEmpty(myTokens)}" class="p-4 text-center text-muted">
+                        <i class="fas fa-key fa-2x mb-2 opacity-50"></i>
+                        <p class="mb-0">No tokens generated yet. Create one on the left to connect <code>agy</code>.</p>
+                    </div>
+                    <div th:if="${!#lists.isEmpty(myTokens)}" class="table-responsive">
+                        <table class="table table-hover align-middle mb-0">
+                            <thead class="table-light">
+                            <tr>
+                                <th>Label &amp; Prefix</th>
+                                <th>Scopes</th>
+                                <th>Activity</th>
+                                <th>Status</th>
+                                <th class="text-end">Action</th>
+                            </tr>
+                            </thead>
+                            <tbody>
+                            <tr th:each="tok : ${myTokens}">
+                                <td>
+                                    <div class="fw-semibold" th:text="${tok.name}">Bot</div>
+                                    <code class="small text-muted" th:text="${tok.tokenPrefix + '...'}">mo_...</code>
+                                </td>
+                                <td>
+                                    <span th:each="sc : ${tok.scopes}"
+                                          class="badge bg-primary-subtle text-primary border border-primary-subtle me-1 mb-1"
+                                          th:text="${sc.name()}">READ</span>
+                                </td>
+                                <td class="small text-muted">
+                                    <div>Created: <span th:text="${#temporals.format(tok.createdAt, 'yyyy-MM-dd HH:mm')}">-</span></div>
+                                    <div th:if="${tok.expiresAt != null}">
+                                        Expires: <span th:text="${#temporals.format(tok.expiresAt, 'yyyy-MM-dd')}">-</span>
+                                    </div>
+                                    <div>
+                                        Last used:
+                                        <span th:text="${tok.lastUsedAt != null ? #temporals.format(tok.lastUsedAt, 'yyyy-MM-dd HH:mm') : 'Never'}">Never</span>
+                                    </div>
+                                </td>
+                                <td>
+                                    <span th:if="${tok.statusLabel == 'Active'}" class="badge bg-success">Active</span>
+                                    <span th:if="${tok.statusLabel == 'Revoked'}" class="badge bg-danger">Revoked</span>
+                                    <span th:if="${tok.statusLabel == 'Expired'}" class="badge bg-warning text-dark">Expired</span>
+                                    <span th:if="${tok.statusLabel == 'User Disabled'}" class="badge bg-secondary">Disabled</span>
+                                </td>
+                                <td class="text-end">
+                                    <form th:if="${!tok.revoked}" th:action="@{/tokens/{id}/revoke(id=${tok.id})}" method="post"
+                                          onsubmit="return confirm('Revoke this token immediately? Any bot using it will stop working.');">
+                                        <button type="submit" class="btn btn-outline-danger btn-sm">
+                                            <i class="fas fa-ban me-1"></i>Revoke
+                                        </button>
+                                    </form>
+                                    <span th:if="${tok.revoked}" class="text-muted small">Revoked</span>
+                                </td>
+                            </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Admin Oversight Section -->
+            <div th:if="${isAdmin}" class="card shadow-sm border-0">
+                <div class="card-header bg-white border-bottom py-3 d-flex justify-content-between align-items-center">
+                    <h5 class="mb-0"><i class="fas fa-user-shield text-warning me-2"></i>All Users' Tokens (Admin Oversight)</h5>
+                    <span class="badge bg-secondary" th:text="${#lists.size(allTokens) + ' total'}">0 total</span>
+                </div>
+                <div class="card-body p-0">
+                    <div th:if="${#lists.isEmpty(allTokens)}" class="p-4 text-center text-muted">
+                        No tokens exist across the organization.
+                    </div>
+                    <div th:if="${!#lists.isEmpty(allTokens)}" class="table-responsive">
+                        <table class="table table-hover align-middle mb-0">
+                            <thead class="table-light">
+                            <tr>
+                                <th>User</th>
+                                <th>Label &amp; Prefix</th>
+                                <th>Scopes</th>
+                                <th>Status</th>
+                                <th class="text-end">Action</th>
+                            </tr>
+                            </thead>
+                            <tbody>
+                            <tr th:each="tok : ${allTokens}">
+                                <td>
+                                    <span class="fw-semibold" th:text="${tok.user.username}">user</span>
+                                    <div class="small text-muted" th:text="${tok.user.role.replace('ROLE_', '')}">ROLE</div>
+                                </td>
+                                <td>
+                                    <div class="fw-semibold" th:text="${tok.name}">Bot</div>
+                                    <code class="small text-muted" th:text="${tok.tokenPrefix + '...'}">mo_...</code>
+                                </td>
+                                <td>
+                                    <span th:each="sc : ${tok.scopes}"
+                                          class="badge bg-secondary-subtle text-dark border me-1 mb-1"
+                                          th:text="${sc.name()}">READ</span>
+                                </td>
+                                <td>
+                                    <span th:if="${tok.statusLabel == 'Active'}" class="badge bg-success">Active</span>
+                                    <span th:if="${tok.statusLabel == 'Revoked'}" class="badge bg-danger">Revoked</span>
+                                    <span th:if="${tok.statusLabel == 'Expired'}" class="badge bg-warning text-dark">Expired</span>
+                                    <span th:if="${tok.statusLabel == 'User Disabled'}" class="badge bg-secondary">Disabled</span>
+                                </td>
+                                <td class="text-end">
+                                    <form th:if="${!tok.revoked}" th:action="@{/tokens/{id}/revoke(id=${tok.id})}" method="post"
+                                          onsubmit="return confirm('Revoke this user token immediately?');">
+                                        <button type="submit" class="btn btn-outline-danger btn-sm">
+                                            <i class="fas fa-ban me-1"></i>Revoke
+                                        </button>
+                                    </form>
+                                    <span th:if="${tok.revoked}" class="text-muted small">Revoked</span>
+                                </td>
+                            </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div th:replace="~{layout :: footer}"></div>
+<script th:replace="~{layout :: scripts}"></script>
+<script>
+function copyText(elementId, button) {
+    const el = document.getElementById(elementId);
+    if (!el) return;
+    el.select();
+    el.setSelectionRange(0, 99999);
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(el.value);
+    } else {
+        document.execCommand('copy');
+    }
+    const original = button.innerHTML;
+    button.innerHTML = '<i class="fas fa-check me-1"></i>Copied';
+    setTimeout(() => { button.innerHTML = original; }, 1500);
+}
+</script>
+</body>
+</html>

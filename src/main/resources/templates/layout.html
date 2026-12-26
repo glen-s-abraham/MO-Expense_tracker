@@ -42,6 +42,9 @@
                 <li class="nav-item" sec:authorize="hasRole('SUPERVISOR') or hasRole('ACCOUNTANT') or hasRole('ADMIN')">
                     <a class="nav-link" href="/approvals"><i class="fas fa-check-double me-1"></i>Approvals</a>
                 </li>
+                <li class="nav-item" sec:authorize="hasAnyRole('MANAGER', 'ACCOUNTANT', 'SUPERVISOR', 'ADMIN')">
+                    <a class="nav-link" href="/tokens"><i class="fas fa-key me-1"></i>API Tokens</a>
+                </li>
                 <li class="nav-item dropdown" sec:authorize="hasRole('ADMIN')">
                     <a class="nav-link dropdown-toggle" href="#" role="button" data-bs-toggle="dropdown" aria-expanded="false">
                         <i class="fas fa-cog me-1"></i>Admin

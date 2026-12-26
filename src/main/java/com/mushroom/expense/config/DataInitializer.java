@@ -48,6 +48,7 @@ public class DataInitializer {
             "expenses",
             "sub_categories",
             "categories",
+            "api_tokens",
             "users"
     );
 

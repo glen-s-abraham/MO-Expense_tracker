@@ -64,3 +64,8 @@ data/
 feature-inputs/
 .agents/
 .specify/
+
+# Local secrets & environment files
+.env
+.env.*
+!.env.example
