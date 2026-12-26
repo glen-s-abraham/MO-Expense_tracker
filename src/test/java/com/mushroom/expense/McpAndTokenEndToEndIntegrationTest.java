@@ -151,7 +151,7 @@ class McpAndTokenEndToEndIntegrationTest {
                 null,
                 "Full Integration Bot",
                 Set.of(ApiTokenScope.READ, ApiTokenScope.EXPENSE_WRITE, ApiTokenScope.INCOME_WRITE,
-                        ApiTokenScope.CAPITAL_WRITE, ApiTokenScope.LOAN_WRITE),
+                        ApiTokenScope.CAPITAL_WRITE, ApiTokenScope.LOAN_WRITE, ApiTokenScope.DELETE_SUBMITTED),
                 null);
         String bearer = "Bearer " + fullToken.rawSecret();
 
@@ -194,7 +194,7 @@ class McpAndTokenEndToEndIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.result.tools.length()").value(8));
+                .andExpect(jsonPath("$.result.tools.length()").value(9));
 
         // 4. Lookup valid Expense and Income category IDs via DB / MCP
         Category expCat = categoryRepository.findByType(TransactionType.EXPENSE).get(0);
@@ -358,18 +358,69 @@ class McpAndTokenEndToEndIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.result.isError").value(true));
 
-        // 8. Search recent transactions finds the new expense
+        // 8. Search recent transactions returns ONLY glen-man's entries and filters by status
+        User manager = userRepository.findByUsername("manager").orElseThrow();
+        Expense managerExpense = new Expense();
+        managerExpense.setDescription("Manager Secret Expense");
+        managerExpense.setAmount(777.0);
+        managerExpense.setDate(java.time.LocalDate.of(2026, 12, 26));
+        managerExpense.setPaymentMode(PaymentMode.CASH);
+        managerExpense.setCategory(expCat);
+        managerExpense.setSubCategory(expSub);
+        managerExpense.setUser(manager);
+        managerExpense.setStatus(ExpenseStatus.SUBMITTED);
+        Expense savedManagerExpense = expenseService.saveExpense(managerExpense, null, null, false);
+
         MvcResult searchRes = mockMvc.perform(post("/mcp")
                         .header("Authorization", bearer)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"search_recent_transactions","arguments":{"type":"EXPENSE","keyword":"Substrate Bags"}}}
+                                {"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"search_recent_transactions","arguments":{"type":"EXPENSE","status":"SUBMITTED","limit":10}}}
                                 """))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.result.isError").value(false))
                 .andReturn();
         JsonNode searchPayload = extractToolPayload(searchRes);
         assertTrue(searchPayload.get("transactions").size() >= 1);
+        for (JsonNode txNode : searchPayload.get("transactions")) {
+            assertEquals("glen-man", txNode.get("createdBy").asText());
+            assertEquals("SUBMITTED", txNode.get("status").asText());
+            assertNotEquals("Manager Secret Expense", txNode.get("description").asText());
+        }
+
+        // 8b. Delete SUBMITTED: cannot delete manager's entry, cannot delete APPROVED entry, CAN delete own SUBMITTED entry
+        mockMvc.perform(post("/mcp")
+                        .header("Authorization", bearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"jsonrpc":"2.0","id":81,"method":"tools/call","params":{"name":"delete_submitted_transaction","arguments":{"type":"EXPENSE","id":%d}}}
+                                """.formatted(savedManagerExpense.getId())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.isError").value(true));
+        assertTrue(expenseService.findById(savedManagerExpense.getId()).isPresent());
+
+        // Approve the income entry, then verify MCP cannot delete APPROVED
+        incomeService.updateIncomeStatus(createdIncomeId, IncomeStatus.APPROVED);
+        mockMvc.perform(post("/mcp")
+                        .header("Authorization", bearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"jsonrpc":"2.0","id":82,"method":"tools/call","params":{"name":"delete_submitted_transaction","arguments":{"type":"INCOME","id":%d}}}
+                                """.formatted(createdIncomeId)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.isError").value(true));
+        assertTrue(incomeService.findById(createdIncomeId).isPresent());
+
+        // Delete own SUBMITTED expense -> succeeds and removes from DB
+        mockMvc.perform(post("/mcp")
+                        .header("Authorization", bearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"jsonrpc":"2.0","id":83,"method":"tools/call","params":{"name":"delete_submitted_transaction","arguments":{"type":"EXPENSE","id":%d}}}
+                                """.formatted(createdExpenseId)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.isError").value(false));
+        assertTrue(expenseService.findById(createdExpenseId).isEmpty());
 
         // 9. Scope enforcement on a READ-only token
         ApiTokenService.CreatedToken readOnlyToken = apiTokenService.createToken(

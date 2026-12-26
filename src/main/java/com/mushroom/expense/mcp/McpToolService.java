@@ -60,13 +60,14 @@ public class McpToolService {
                     "List all accepted payment modes for financial entries.",
                     schema(Map.of(), List.of())));
             tools.add(toolDef("search_recent_transactions",
-                    "Search recent Expense, Income, Capital, or Loan transactions to check for duplicates or verify status.",
+                    "Search recent Expense, Income, Capital, or Loan transactions created by this token's user only, optionally filtered by status.",
                     schema(Map.of(
                             "type", propEnum("Pillar filter (default ALL)", List.of("ALL", "EXPENSE", "INCOME", "CAPITAL", "LOAN")),
+                            "status", propEnum("Optional status filter (default ALL)", List.of("ALL", "DRAFT", "SUBMITTED", "QUERIES_RAISED", "APPROVED", "REJECTED")),
                             "keyword", prop("string", "Optional keyword to match in description"),
                             "startDate", prop("string", "Optional start date (YYYY-MM-DD)"),
                             "endDate", prop("string", "Optional end date (YYYY-MM-DD)"),
-                            "limit", prop("integer", "Maximum results per pillar (default 10, max 50)")
+                            "limit", prop("integer", "Maximum total results to return (default 10, max 50)")
                     ), List.of())));
         }
         if (token.hasScope(ApiTokenScope.EXPENSE_WRITE)) {
@@ -133,6 +134,14 @@ public class McpToolService {
                     "Create a new Loan Borrowed or Repayment transaction and optionally submit it for approval.",
                     schema(props, List.of("type", "description", "amount", "paymentMode"))));
         }
+        if (token.hasScope(ApiTokenScope.DELETE_SUBMITTED)) {
+            Map<String, Object> props = new LinkedHashMap<>();
+            props.put("type", propEnum("Transaction pillar type", List.of("EXPENSE", "INCOME", "CAPITAL", "LOAN")));
+            props.put("id", prop("integer", "ID of the SUBMITTED transaction created by this token's user to delete"));
+            tools.add(toolDef("delete_submitted_transaction",
+                    "Delete a transaction ONLY if it was created by this token's user and is currently in SUBMITTED status (never APPROVED, DRAFT, REJECTED, or QUERIES_RAISED).",
+                    schema(props, List.of("type", "id"))));
+        }
         return tools;
     }
 
@@ -149,6 +158,7 @@ public class McpToolService {
                 case "create_income" -> handleCreateIncome(token, args);
                 case "create_capital_transaction" -> handleCreateCapital(token, args);
                 case "create_loan_transaction" -> handleCreateLoan(token, args);
+                case "delete_submitted_transaction" -> handleDeleteSubmitted(token, args);
                 default -> throw new McpToolException("Unknown MCP tool: " + toolName);
             };
             Object recordId = result.get("id");
@@ -235,6 +245,20 @@ public class McpToolService {
             throw new McpToolException("Invalid type filter '" + typeFilter + "'. Allowed: ALL, EXPENSE, INCOME, CAPITAL, LOAN.");
         }
 
+        String statusFilter = optText(args, "status");
+        String normalizedStatus = (statusFilter == null || statusFilter.isBlank()) ? "ALL" : statusFilter.trim().toUpperCase(Locale.ROOT);
+        if (!Set.of("ALL", "DRAFT", "SUBMITTED", "QUERIES_RAISED", "APPROVED", "REJECTED").contains(normalizedStatus)) {
+            throw new McpToolException("Invalid status filter '" + statusFilter
+                    + "'. Allowed: ALL, DRAFT, SUBMITTED, QUERIES_RAISED, APPROVED, REJECTED.");
+        }
+
+        List<ExpenseStatus> expenseStatuses = "ALL".equals(normalizedStatus)
+                ? Arrays.asList(ExpenseStatus.values())
+                : List.of(ExpenseStatus.valueOf(normalizedStatus));
+        List<IncomeStatus> incomeStatuses = "ALL".equals(normalizedStatus)
+                ? Arrays.asList(IncomeStatus.values())
+                : List.of(IncomeStatus.valueOf(normalizedStatus));
+
         String keyword = optText(args, "keyword");
         LocalDate startDate = parseOptionalDate(args, "startDate");
         LocalDate endDate = parseOptionalDate(args, "endDate");
@@ -242,15 +266,14 @@ public class McpToolService {
         if (limit < 1) limit = 1;
         if (limit > 50) limit = 50;
 
-        User boundUser = token.getUser();
-        boolean isManagerOnly = "ROLE_MANAGER".equals(boundUser.getRole());
-        User scopeUser = isManagerOnly ? boundUser : null;
+        // Always scope results strictly to transactions created by the token's bound user
+        User scopeUser = token.getUser();
 
         PageRequest pageReq = PageRequest.of(0, limit, Sort.by(Sort.Order.desc("date"), Sort.Order.desc("id")));
         List<Map<String, Object>> results = new ArrayList<>();
 
         if ("ALL".equals(normalizedType) || "EXPENSE".equals(normalizedType)) {
-            expenseService.getExpenses(scopeUser, Arrays.asList(ExpenseStatus.values()), keyword, startDate, endDate, null, pageReq)
+            expenseService.getExpenses(scopeUser, expenseStatuses, keyword, startDate, endDate, null, pageReq)
                     .getContent()
                     .forEach(e -> {
                         Map<String, Object> m = new LinkedHashMap<>();
@@ -270,7 +293,7 @@ public class McpToolService {
         }
 
         if ("ALL".equals(normalizedType) || "INCOME".equals(normalizedType)) {
-            incomeService.getIncomes(scopeUser, Arrays.asList(IncomeStatus.values()), keyword, startDate, endDate, null, pageReq)
+            incomeService.getIncomes(scopeUser, incomeStatuses, keyword, startDate, endDate, null, pageReq)
                     .getContent()
                     .forEach(i -> {
                         Map<String, Object> m = new LinkedHashMap<>();
@@ -290,7 +313,7 @@ public class McpToolService {
         }
 
         if ("ALL".equals(normalizedType) || "CAPITAL".equals(normalizedType)) {
-            capitalService.getCapitalTransactions(scopeUser, null, Arrays.asList(IncomeStatus.values()), keyword, startDate, endDate, pageReq)
+            capitalService.getCapitalTransactions(scopeUser, null, incomeStatuses, keyword, startDate, endDate, pageReq)
                     .getContent()
                     .forEach(c -> {
                         Map<String, Object> m = new LinkedHashMap<>();
@@ -310,7 +333,7 @@ public class McpToolService {
         }
 
         if ("ALL".equals(normalizedType) || "LOAN".equals(normalizedType)) {
-            loanService.getLoanTransactions(scopeUser, null, null, Arrays.asList(IncomeStatus.values()), keyword, startDate, endDate, pageReq)
+            loanService.getLoanTransactions(scopeUser, null, null, incomeStatuses, keyword, startDate, endDate, pageReq)
                     .getContent()
                     .forEach(l -> {
                         Map<String, Object> m = new LinkedHashMap<>();
@@ -329,8 +352,10 @@ public class McpToolService {
                     });
         }
 
-        results.sort(Comparator.comparing((Map<String, Object> m) -> (String) m.get("date")).reversed());
-        return Map.of("transactions", results);
+        results.sort(Comparator.comparing((Map<String, Object> m) -> (String) m.get("date")).reversed()
+                .thenComparing(Comparator.comparingLong((Map<String, Object> m) -> ((Number) m.get("id")).longValue()).reversed()));
+        List<Map<String, Object>> trimmed = results.size() > limit ? results.subList(0, limit) : results;
+        return Map.of("transactions", trimmed);
     }
 
     private Map<String, Object> handleCreateExpense(ApiToken token, JsonNode args) throws IOException {
@@ -564,6 +589,88 @@ public class McpToolService {
         out.put("attachmentCount", saved.getAttachments() != null ? saved.getAttachments().size() : 0);
         out.put("viewPath", "/loans/view/" + saved.getId());
         return out;
+    }
+
+    private Map<String, Object> handleDeleteSubmitted(ApiToken token, JsonNode args) {
+        requireScope(token, ApiTokenScope.DELETE_SUBMITTED);
+
+        String typeRaw = requireText(args, "type");
+        String type = typeRaw.trim().toUpperCase(Locale.ROOT);
+        Long id = requireLong(args, "id");
+        Long boundUserId = token.getUser().getId();
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("deleted", true);
+        out.put("type", type);
+        out.put("id", id);
+
+        switch (type) {
+            case "EXPENSE" -> {
+                Expense exp = expenseService.findById(id)
+                        .orElseThrow(() -> new McpToolException("Expense not found: id=" + id));
+                ensureOwner(exp.getUser(), boundUserId, "EXPENSE", id);
+                if (exp.getStatus() != ExpenseStatus.SUBMITTED) {
+                    throw new McpToolException("Cannot delete EXPENSE #" + id
+                            + ": only SUBMITTED transactions can be deleted (current status: " + exp.getStatus().name() + ").");
+                }
+                out.put("previousStatus", exp.getStatus().name());
+                out.put("date", exp.getDate().toString());
+                out.put("amount", exp.getAmount());
+                out.put("description", exp.getDescription());
+                expenseService.deleteExpense(id);
+            }
+            case "INCOME" -> {
+                Income inc = incomeService.findById(id)
+                        .orElseThrow(() -> new McpToolException("Income not found: id=" + id));
+                ensureOwner(inc.getUser(), boundUserId, "INCOME", id);
+                if (inc.getStatus() != IncomeStatus.SUBMITTED) {
+                    throw new McpToolException("Cannot delete INCOME #" + id
+                            + ": only SUBMITTED transactions can be deleted (current status: " + inc.getStatus().name() + ").");
+                }
+                out.put("previousStatus", inc.getStatus().name());
+                out.put("date", inc.getDate().toString());
+                out.put("amount", inc.getAmount());
+                out.put("description", inc.getDescription());
+                incomeService.deleteIncome(id);
+            }
+            case "CAPITAL" -> {
+                CapitalTransaction cap = capitalService.findById(id)
+                        .orElseThrow(() -> new McpToolException("Capital transaction not found: id=" + id));
+                ensureOwner(cap.getUser(), boundUserId, "CAPITAL", id);
+                if (cap.getStatus() != IncomeStatus.SUBMITTED) {
+                    throw new McpToolException("Cannot delete CAPITAL #" + id
+                            + ": only SUBMITTED transactions can be deleted (current status: " + cap.getStatus().name() + ").");
+                }
+                out.put("previousStatus", cap.getStatus().name());
+                out.put("date", cap.getDate().toString());
+                out.put("amount", cap.getAmount());
+                out.put("description", cap.getDescription());
+                capitalService.deleteCapitalTransaction(id);
+            }
+            case "LOAN" -> {
+                LoanTransaction loanTx = loanService.findById(id)
+                        .orElseThrow(() -> new McpToolException("Loan transaction not found: id=" + id));
+                ensureOwner(loanTx.getUser(), boundUserId, "LOAN", id);
+                if (loanTx.getStatus() != IncomeStatus.SUBMITTED) {
+                    throw new McpToolException("Cannot delete LOAN #" + id
+                            + ": only SUBMITTED transactions can be deleted (current status: " + loanTx.getStatus().name() + ").");
+                }
+                out.put("previousStatus", loanTx.getStatus().name());
+                out.put("date", loanTx.getDate().toString());
+                out.put("amount", loanTx.getAmount());
+                out.put("description", loanTx.getDescription());
+                loanService.deleteLoanTransaction(id);
+            }
+            default -> throw new McpToolException("Invalid type '" + typeRaw + "'. Allowed: EXPENSE, INCOME, CAPITAL, LOAN.");
+        }
+        return out;
+    }
+
+    private void ensureOwner(User creator, Long boundUserId, String type, Long id) {
+        if (creator == null || !creator.getId().equals(boundUserId)) {
+            throw new McpToolException("Permission denied: you can only delete " + type
+                    + " #" + id + " if it was created by your own user account.");
+        }
     }
 
     // --- Validation & Parsing Helpers ---

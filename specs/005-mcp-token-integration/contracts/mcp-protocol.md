@@ -39,9 +39,9 @@
 - **Output**: `{ "paymentModes": ["CASH", "UPI", "BANK_TRANSFER", "CARD", "OTHERS"] }`
 
 ### 4. `search_recent_transactions` (Scope: `READ`)
-- **Input**: `{ "type": "ALL" | "EXPENSE" | "INCOME" | "CAPITAL" | "LOAN" (default "ALL"), "keyword": string (optional), "startDate": "YYYY-MM-DD" (optional), "endDate": "YYYY-MM-DD" (optional), "limit": integer (default 10, max 50) }`
+- **Input**: `{ "type": "ALL" | "EXPENSE" | "INCOME" | "CAPITAL" | "LOAN" (default "ALL"), "status": "ALL" | "DRAFT" | "SUBMITTED" | "QUERIES_RAISED" | "APPROVED" | "REJECTED" (default "ALL"), "keyword": string (optional), "startDate": "YYYY-MM-DD" (optional), "endDate": "YYYY-MM-DD" (optional), "limit": integer (default 10, max 50) }`
 - **Output**: `{ "transactions": [{ "type": "EXPENSE", "id": 42, "date": "2026-12-26", "amount": 850.0, "status": "SUBMITTED", "paymentMode": "CASH", "description": "...", "category": "...", "subCategory": "...", "createdBy": "glen-man" }] }`
-- **Visibility**: `ROLE_MANAGER` tokens see only entries created by the bound user; `ROLE_ACCOUNTANT`, `ROLE_SUPERVISOR`, `ROLE_ADMIN` tokens see entries across users (matching web UI rules).
+- **Visibility**: Strictly scoped to transactions created by the token's bound user only, capped at `limit` total entries sorted by date desc, id desc.
 
 ### 5. `create_expense` (Scope: `EXPENSE_WRITE`)
 - **Input**:
@@ -88,3 +88,10 @@
   - `submit` (boolean, optional — default `true`)
   - `attachment` (object, optional)
 - **Output**: `{ "id": 22, "type": "LOAN", "loanTransactionType": "BORROWED", "loanId": 3, "loanName": "...", "outstandingBalance": 50000.0, "status": "SUBMITTED", ..., "viewPath": "/loans/view/22" }`
+
+### 9. `delete_submitted_transaction` (Scope: `DELETE_SUBMITTED` — Opt-in)
+- **Input**: `{ "type": "EXPENSE" | "INCOME" | "CAPITAL" | "LOAN", "id": integer }`
+- **Guardrails**:
+  - Deletes ONLY if the transaction was created by the token's bound user AND its current status is strictly `SUBMITTED`.
+  - Rejects `APPROVED`, `DRAFT`, `REJECTED`, `QUERIES_RAISED`, and any transaction created by another user.
+- **Output**: `{ "deleted": true, "type": "EXPENSE", "id": 101, "previousStatus": "SUBMITTED", "date": "2026-12-26", "amount": 850.0, "description": "..." }`

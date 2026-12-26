@@ -96,16 +96,18 @@
                                 <div th:each="scope : ${allScopes}" class="form-check mb-2">
                                     <input class="form-check-input" type="checkbox" name="scopes"
                                            th:id="${'scope_' + scope.name()}"
-                                           th:value="${scope.name()}" checked>
+                                           th:value="${scope.name()}"
+                                           th:checked="${scope.name() != 'DELETE_SUBMITTED'}">
                                     <label class="form-check-label" th:for="${'scope_' + scope.name()}">
                                         <span class="fw-medium" th:text="${scope.displayName}">Scope</span>
+                                        <span th:if="${scope.name() == 'DELETE_SUBMITTED'}" class="badge bg-warning text-dark ms-1">Opt-in</span>
                                         <br>
                                         <small class="text-muted" th:text="${scope.description}">Description</small>
                                     </label>
                                 </div>
                             </div>
                             <div class="form-text text-muted">
-                                <i class="fas fa-shield-alt me-1"></i>Approval, rejection, and deletion cannot be granted to tokens.
+                                <i class="fas fa-shield-alt me-1"></i>Approval, rejection, and deletion of approved or other users' entries can never be granted to tokens.
                             </div>
                         </div>
 

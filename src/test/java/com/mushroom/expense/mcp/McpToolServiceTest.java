@@ -186,4 +186,71 @@ class McpToolServiceTest {
         assertThrows(McpToolException.class, () ->
                 InMemoryMultipartFile.fromBase64("bad.png", "image/png", "%%%not-base64%%%"));
     }
+
+    @Test
+    void deleteSubmittedTransaction_allowsOwnSubmittedAndBlocksNonSubmittedOrOtherUsers() throws Exception {
+        Expense ownSubmitted = new Expense();
+        ownSubmitted.setId(501L);
+        ownSubmitted.setUser(glenUser);
+        ownSubmitted.setStatus(ExpenseStatus.SUBMITTED);
+        ownSubmitted.setDate(LocalDate.of(2026, 12, 26));
+        ownSubmitted.setAmount(500.0);
+        ownSubmitted.setDescription("Mistaken entry");
+
+        Expense ownApproved = new Expense();
+        ownApproved.setId(502L);
+        ownApproved.setUser(glenUser);
+        ownApproved.setStatus(ExpenseStatus.APPROVED);
+
+        Expense ownDraft = new Expense();
+        ownDraft.setId(503L);
+        ownDraft.setUser(glenUser);
+        ownDraft.setStatus(ExpenseStatus.DRAFT);
+
+        User otherUser = new User("liya", "pw", "ROLE_MANAGER");
+        otherUser.setId(6L);
+        Expense otherSubmitted = new Expense();
+        otherSubmitted.setId(504L);
+        otherSubmitted.setUser(otherUser);
+        otherSubmitted.setStatus(ExpenseStatus.SUBMITTED);
+
+        when(expenseService.findById(501L)).thenReturn(Optional.of(ownSubmitted));
+        when(expenseService.findById(502L)).thenReturn(Optional.of(ownApproved));
+        when(expenseService.findById(503L)).thenReturn(Optional.of(ownDraft));
+        when(expenseService.findById(504L)).thenReturn(Optional.of(otherSubmitted));
+
+        ApiToken deleteToken = tokenWith(ApiTokenScope.DELETE_SUBMITTED);
+
+        // Own SUBMITTED -> deleted
+        Map<String, Object> res = mcpToolService.callTool(
+                deleteToken, "delete_submitted_transaction",
+                objectMapper.readTree("{\"type\":\"EXPENSE\",\"id\":501}"));
+        assertEquals(true, res.get("deleted"));
+        verify(expenseService).deleteExpense(501L);
+
+        // Own APPROVED -> rejected
+        McpToolException approvedEx = assertThrows(McpToolException.class, () ->
+                mcpToolService.callTool(deleteToken, "delete_submitted_transaction",
+                        objectMapper.readTree("{\"type\":\"EXPENSE\",\"id\":502}")));
+        assertTrue(approvedEx.getMessage().contains("only SUBMITTED"));
+        verify(expenseService, never()).deleteExpense(502L);
+
+        // Own DRAFT -> rejected
+        assertThrows(McpToolException.class, () ->
+                mcpToolService.callTool(deleteToken, "delete_submitted_transaction",
+                        objectMapper.readTree("{\"type\":\"EXPENSE\",\"id\":503}")));
+        verify(expenseService, never()).deleteExpense(503L);
+
+        // Other user's SUBMITTED -> rejected
+        McpToolException ownerEx = assertThrows(McpToolException.class, () ->
+                mcpToolService.callTool(deleteToken, "delete_submitted_transaction",
+                        objectMapper.readTree("{\"type\":\"EXPENSE\",\"id\":504}")));
+        assertTrue(ownerEx.getMessage().contains("own user account"));
+        verify(expenseService, never()).deleteExpense(504L);
+
+        // Token without DELETE_SUBMITTED scope -> rejected
+        assertThrows(McpToolException.class, () ->
+                mcpToolService.callTool(tokenWith(ApiTokenScope.EXPENSE_WRITE), "delete_submitted_transaction",
+                        objectMapper.readTree("{\"type\":\"EXPENSE\",\"id\":501}")));
+    }
 }
